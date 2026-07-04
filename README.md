@@ -17,10 +17,24 @@ The demo models IAM users, groups, roles, policies, actions, resources, and trus
 
 Requires Python 3.10–3.13 and Docker.
 
+One-time setup:
+
 ```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+```
+
+Then start everything (Neo4j, seed data, Streamlit UI) with one command:
+
+```bash
+./run.sh
+```
+
+Or run the steps manually:
+
+```bash
+source .venv/bin/activate
 cp .env.example .env
 docker compose up -d neo4j
 python scripts/seed.py
