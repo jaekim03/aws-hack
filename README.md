@@ -1,165 +1,95 @@
 # Cloud Permission Risk Analyzer
 
-Hackathon MVP for analyzing AWS IAM permission paths with Neo4j and Claude.
+**Ask a plain-English question about AWS IAM, like *"Can Alice delete production data?"*, and get back the exact permission chain that allows it, plus a least-privilege fix.**
 
-The demo models IAM users, groups, roles, policies, actions, resources, and trust relationships as a graph. A user can ask questions such as "Can Alice delete production data?" and receive the exact permission chain plus a least-privilege fix.
+Built at an AWS hackathon (May 2026) · Python · Neo4j · Claude API · AWS Bedrock (Strands) · FastAPI · Streamlit
 
-## What It Shows
+![Demo](docs/demo.gif) <!-- TODO: 10–15s GIF: ask the question → path appears → fix recommended -->
 
-- Seeded IAM graph with a realistic privilege escalation path.
-- Neo4j Cypher risk detectors for admin, destructive, escalation, public exposure, and trust risks.
-- Claude (Anthropic API) explains each finding as a concise security review.
-- FastAPI backend for API demos.
-- Streamlit UI for a fast hackathon presentation.
-- Optional read-only AWS IAM collector using `boto3`.
+---
 
-## Quick Start
+## The problem
 
-Requires Python 3.10–3.13 and Docker.
+IAM permissions are spread across users, groups, roles, inline and managed policies, and trust relationships. A single risky path, such as *user → group → role that can `iam:PassRole` → Lambda role with `s3:DeleteObject` on prod*, never shows up when you read any one policy. It only appears when you follow the whole chain.
 
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
-docker compose up -d neo4j
-python scripts/seed.py
-streamlit run cloud_permission_analyzer/streamlit_app.py
+## How it works
+
+```mermaid
+flowchart LR
+    A[AWS IAM<br/>boto3, read-only] --> B[Normalizer]
+    S[Seeded demo graph] --> B
+    B --> G[(Neo4j<br/>permission graph)]
+    Q[Natural-language question] --> L[LLM layer<br/>Claude / Strands on Bedrock]
+    L -- approved read-only tools --> R[Cypher risk detectors]
+    R --> G
+    R --> L
+    L --> O[Permission chain + explanation + fix]
 ```
 
-Set your Claude API key in `.env`:
+1. **Model IAM as a graph.** Identities, policies, statements, actions and resources become nodes. `MEMBER_OF`, `CAN_ASSUME`, `CAN_PASS_ROLE` and similar links become edges.
+2. **Detect risk with Cypher.** Five detectors cover admin access, destructive actions, privilege escalation, public exposure and risky trust relationships, with multi-hop traversal up to 5 hops.
+3. **Explain with an LLM.** Claude (or a Strands agent on Bedrock) runs the graph queries through a fixed set of read-only tools, then writes the finding up as a short security review.
 
-```bash
-LLM_PROVIDER=anthropic
-ANTHROPIC_API_KEY=your_claude_api_key
-CLAUDE_MODEL=claude-sonnet-4-6
-```
-
-Open the Streamlit app and ask:
+**Example output** for *"Can Alice delete production data?"*:
 
 ```text
-Can Alice delete production data?
+alice → Developers → DeployRole → LambdaAdminRole → s3:DeleteObject → arn:aws:s3:::prod-bucket/*
 ```
 
-Expected graph chain:
+> Fix: scope `sts:AssumeRole` on DeployRole, restrict `iam:PassRole` to specific roles, and remove `s3:DeleteObject` on production resources.
 
-```text
-alice -> Developers -> DeployRole -> LambdaAdminRole -> s3:DeleteObject -> arn:aws:s3:::prod-bucket/*
-```
+## Engineering highlights
 
-> **Environment note:** If `python -m venv` fails (for example, a broken Homebrew Python on macOS), [`uv`](https://docs.astral.sh/uv/) is a reliable alternative: `uv venv --python 3.12 && uv pip install -r requirements.txt`.
+- **Graph-native analysis.** Escalation paths are found by traversing the graph, not by matching individual policies against rules.
+- **Guardrailed LLM.** The agent can only call allow-listed tools, and free-form Cypher is rejected unless it is read-only (`MATCH`/`RETURN`/…).
+- **Graceful degradation.** If no LLM provider is available, the app falls back to deterministic Cypher routing, so the demo never breaks.
+- **Pluggable providers.** The Claude API and the Strands/Bedrock agent are switched with one environment variable.
+- **Real-account ready.** An optional collector ingests a live AWS account using read-only IAM permissions.
 
-## LLM Providers
+## My role
 
-The analyzer selects its provider from `LLM_PROVIDER` in `.env`:
+<!-- TODO: team project — state what YOU built, e.g. "Designed the graph model and wrote the Cypher risk detectors; built the Streamlit UI; fixed macOS compatibility." -->
 
-- `anthropic` (default) — calls the Claude API directly. Requires `ANTHROPIC_API_KEY`. The graph query runs first, then Claude explains the result as a security review.
-- `strands` — uses a Strands agent backed by AWS Bedrock. Requires AWS credentials with Bedrock model access.
-- If the selected provider is unavailable, the app falls back to deterministic Cypher-based graph routing so the demo still works.
+## Quick start
 
-## API Demo
-
-Run the API:
+Requires [Docker](https://docs.docker.com/get-docker/).
 
 ```bash
-uvicorn cloud_permission_analyzer.api:app --reload
+docker compose up
 ```
 
-Seed the demo graph:
+Open http://localhost:8501. For Claude-generated explanations, first create a `.env` from `.env.example` and set `ANTHROPIC_API_KEY`. Without a key, the app falls back to deterministic graph answers.
 
-```bash
-curl -X POST "http://localhost:8000/seed"
+## Documentation
+
+- [Configuration & LLM providers](docs/configuration.md)
+- [REST API](docs/api.md)
+- [Graph model](docs/graph-model.md)
+- [Collecting from a real AWS account](docs/aws-collection.md)
+
+## Project structure
+
+```
+cloud_permission_analyzer/
+  risk_queries.py     # Cypher risk detectors
+  strands_agent.py    # LLM routing + tool definitions
+  aws_collector.py    # boto3 IAM ingestion
+  graph_model.py      # node/edge schema
+  api.py              # FastAPI
+  streamlit_app.py    # UI
+scripts/              # seed.py, collect_aws.py
 ```
 
-Ask a question:
+## What I'd do next
 
-```bash
-curl -X POST "http://localhost:8000/ask" \
-  -H "Content-Type: application/json" \
-  -d '{"question":"Can Alice delete production data?"}'
-```
+<!-- TODO: optional, but recruiters like it. E.g. SCP/permission-boundary support, condition-key evaluation, tests + CI. -->
 
-Endpoints:
+## Team
 
-- `GET /health`
-- `POST /seed`
-- `POST /collect/aws`
-- `POST /ask` with `{"question":"..."}`
-- `GET /risks/admin`
-- `GET /risks/destructive`
-- `GET /risks/escalation`
-- `GET /risks/public`
-- `GET /risks/trust`
-- `POST /risks/identity` with `{"identity_name":"alice"}`
-- `POST /policy/explain` with `{"policy_name":"LambdaAdminS3ProductionAccess"}`
+<!-- TODO: list teammates with GitHub links, e.g. [@RaehyungLee](https://github.com/RaehyungLee) -->
 
-## Graph Model
+Questions or feedback: open an issue, or reach me at <!-- TODO: LinkedIn / email -->.
 
-Core labels:
+## License
 
-- `Identity`, `User`, `Group`, `Role`
-- `Policy`, `Statement`, `Action`, `Resource`, `Service`
-
-Core relationships:
-
-- `MEMBER_OF`
-- `ATTACHED_TO`
-- `HAS_STATEMENT`
-- `ALLOWS`
-- `ON_RESOURCE`
-- `BELONGS_TO`
-- `CAN_ASSUME`
-- `CAN_PASS_ROLE`
-- `CAN_CREATE_LAMBDA_WITH`
-
-## Strands Agent (optional)
-
-When `LLM_PROVIDER=strands`, the agent in `cloud_permission_analyzer/strands_agent.py` wraps the graph queries as approved tools:
-
-- `run_cypher`
-- `find_identity_risks_tool`
-- `find_privilege_escalation_paths_tool`
-- `find_destructive_access_tool`
-- `find_admin_access_tool`
-- `find_public_exposure_tool`
-- `find_trust_relationship_risks_tool`
-- `explain_policy_tool`
-- `recommend_fix_tool`
-
-If Strands is unavailable or model credentials are not configured, the app falls back to deterministic graph routing so the demo still works.
-
-## Optional Real AWS Collection
-
-Configure AWS credentials with read-only IAM permissions, then run:
-
-```bash
-python scripts/collect_aws.py
-```
-
-The collector reads IAM users, groups, roles, attached policies, inline policies, and trust policies, then normalizes them into the same Neo4j model.
-
-Recommended AWS permissions for the collector:
-
-- `iam:ListUsers`
-- `iam:ListGroups`
-- `iam:ListRoles`
-- `iam:ListPolicies`
-- `iam:ListAttachedUserPolicies`
-- `iam:ListAttachedGroupPolicies`
-- `iam:ListAttachedRolePolicies`
-- `iam:ListUserPolicies`
-- `iam:ListGroupPolicies`
-- `iam:ListRolePolicies`
-- `iam:GetPolicy`
-- `iam:GetPolicyVersion`
-- `iam:GetUserPolicy`
-- `iam:GetGroupPolicy`
-- `iam:GetRolePolicy`
-
-## Demo Story
-
-1. Seed the graph.
-2. Ask "Can Alice delete production data?"
-3. Show the path from `alice` to `LambdaAdminRole`.
-4. Explain that `DeployRole` can pass `LambdaAdminRole` and create Lambda functions.
-5. Recommend restricting `sts:AssumeRole`, scoping `iam:PassRole`, and removing destructive S3 access from production resources.
+<!-- TODO: add a LICENSE file (e.g. MIT) and link it: [MIT](LICENSE) -->
